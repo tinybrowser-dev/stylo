@@ -53,6 +53,9 @@ pub trait FontMetricsProvider: Debug + Sync {
         base_size: CSSPixelLength,
         flags: QueryFontMetricsFlags,
     ) -> FontMetrics;
+    /// The used value of `line-height: normal` for the given font.
+    /// <https://drafts.csswg.org/css-inline-3/#valdef-line-height-normal>
+    fn normal_line_height(&self, font: &Font) -> CSSPixelLength;
     /// Gets the base size given a generic font family.
     fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length;
 }
@@ -148,8 +151,10 @@ impl Device {
         _element: Option<()>,
     ) -> NonNegativeLength {
         (match font.line_height {
-            // TODO: compute `normal` from the font metrics
-            LineHeight::Normal => CSSPixelLength::new(0.),
+            LineHeight::Normal => {
+                self.used_font_metrics.store(true, Ordering::Relaxed);
+                self.extra.font_metrics_provider.normal_line_height(font)
+            },
             LineHeight::Number(number) => font.font_size.computed_size() * number.0,
             LineHeight::Length(length) => length.0,
         })
