@@ -423,13 +423,21 @@ impl<'a, 'i> AtRuleParser<'i> for TopLevelRuleParser<'a, 'i> {
                     ));
                 }
 
+                #[cfg(feature = "gecko")]
                 let url_string = input.expect_url_or_string()?.as_ref().to_owned();
+                #[cfg(feature = "servo")]
+                let (url_string, modifiers) = match input.try_parse(|i| i.expect_string_cloned()) {
+                    Ok(string) => (string.as_ref().to_owned(), Default::default()),
+                    Err(..) => crate::url::servo::expect_url_with_modifiers(input)?,
+                };
                 let url = CssUrl::new_from_untainted_string(
                     url_string,
                     &self.context,
                     CorsMode::None,
                     UrlInitiator::Css,
                 );
+                #[cfg(feature = "servo")]
+                let url = url.with_modifiers(modifiers);
 
                 let (layer, supports) =
                     ImportRule::parse_layer_and_supports(input, &mut self.context);

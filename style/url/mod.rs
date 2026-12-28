@@ -17,7 +17,9 @@ pub use gecko::{ComputedUrl, CssUrl, SpecifiedUrl};
 #[cfg(feature = "servo")]
 pub mod servo;
 #[cfg(feature = "servo")]
-pub use servo::{ComputedUrl, CssUrl, SpecifiedUrl};
+pub use servo::{
+    ComputedUrl, CrossOriginModifier, CssUrl, ReferrerPolicyModifier, SpecifiedUrl, UrlModifiers,
+};
 
 /// What caused a CSS url() to be loaded, which determines the Resource Timing
 /// initiator type of the load.
@@ -38,9 +40,15 @@ impl CssUrl {
         cors_mode: CorsMode,
     ) -> Result<Self, ParseError> {
         let start = input.position().byte_index();
-        let url = input.expect_url()?;
+        #[cfg(feature = "gecko")]
+        let url = input.expect_url()?.as_ref().to_owned();
+        #[cfg(feature = "servo")]
+        let (url, modifiers) = servo::expect_url_with_modifiers(input)?;
         let end = input.position().byte_index();
-        Self::parse_from_string(url.as_ref().to_owned(), start, end, context, cors_mode)
+        let url = Self::parse_from_string(url, start, end, context, cors_mode)?;
+        #[cfg(feature = "servo")]
+        let url = url.with_modifiers(modifiers);
+        Ok(url)
     }
 
     /// Parse a URL from a string value that is a valid CSS token for a URL,
