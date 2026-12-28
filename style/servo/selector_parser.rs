@@ -17,28 +17,27 @@ use crate::properties::longhands::display::computed_value::T as Display;
 use crate::properties::{ComputedValues, PropertyFlags};
 use crate::selector_parser::AttrValue as SelectorAttrValue;
 use crate::selector_parser::{PseudoElementCascadeType, SelectorParser};
+use crate::str::{starts_with_ignore_ascii_case, string_as_ascii_lowercase};
 use crate::values::{AtomIdent, AtomString};
 use crate::{Atom, CaseSensitivityExt, LocalName, Namespace, Prefix};
-use cssparser::{Parser as CssParser, ToCss, match_ignore_ascii_case, serialize_identifier};
+use cssparser::{
+    Parser as CssParser, ToCss, match_ignore_ascii_case, serialize_identifier, serialize_name,
+};
 use dom::{DocumentState, ElementState};
 use selectors::attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint};
 use selectors::parser::SelectorParseErrorKind;
 use std::fmt;
-use std::mem;
 use std::ops::{Deref, DerefMut};
 use style_traits::{ParseError, StyleParseErrorKind};
 
 /// A pseudo-element, both public and private.
 ///
 /// NB: If you add to this list, be sure to update `each_simple_pseudo_element` too.
-#[derive(
-    Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize, ToShmem,
-)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize, ToShmem)]
 #[allow(missing_docs)]
-#[repr(u8)]
 pub enum PseudoElement {
     // Eager pseudos. Keep these first so that eager_index() works.
-    After = 0,
+    After,
     Before,
     Selection,
     // Make sure the UA sheet has the !important rules some of the
@@ -74,10 +73,14 @@ pub enum PseudoElement {
     ServoAnonymousTableRow,
     ServoTableGrid,
     ServoTableWrapper,
+
+    /// An unknown `::-webkit-*` pseudo-element. Holds the lowercase name after the prefix.
+    /// <https://drafts.csswg.org/selectors-4/#compat>
+    UnknownWebkit(Atom),
 }
 
 /// The count of all pseudo-elements.
-pub const PSEUDO_COUNT: usize = PseudoElement::ServoTableWrapper as usize + 1;
+pub const PSEUDO_COUNT: usize = PseudoElement::ServoTableWrapper.index() + 2;
 
 impl ToCss for PseudoElement {
     fn to_css<W>(&self, dest: &mut W) -> fmt::Result
@@ -110,6 +113,10 @@ impl ToCss for PseudoElement {
             ServoAnonymousTableRow => "::-servo-anonymous-table-row",
             ServoTableGrid => "::-servo-table-grid",
             ServoTableWrapper => "::-servo-table-wrapper",
+            UnknownWebkit(ref name) => {
+                dest.write_str("::-webkit-")?;
+                return serialize_name(name, dest);
+            },
         })
     }
 }
@@ -128,13 +135,39 @@ impl PseudoElement {
     #[inline]
     pub fn eager_index(&self) -> usize {
         debug_assert!(self.is_eager());
-        self.clone() as usize
+        self.index()
     }
 
     /// An index for this pseudo-element to be indexed in an enumerated array.
     #[inline]
-    pub fn index(&self) -> usize {
-        self.clone() as usize
+    pub const fn index(&self) -> usize {
+        match self {
+            Self::After => 0,
+            Self::Before => 1,
+            Self::Selection => 2,
+            Self::FirstLetter => 3,
+            Self::FirstLine => 4,
+            Self::Backdrop => 5,
+            Self::DetailsContent => 6,
+            Self::Marker => 7,
+            Self::ColorSwatch => 8,
+            Self::FileSelectorButton => 9,
+            Self::Placeholder => 10,
+            Self::SliderFill => 11,
+            Self::SliderThumb => 12,
+            Self::SliderTrack => 13,
+            Self::MozMeterBar => 14,
+            Self::MozProgressBar => 15,
+            Self::ServoTextControlInnerContainer => 16,
+            Self::ServoTextControlInnerEditor => 17,
+            Self::ServoAnonymousBox => 18,
+            Self::ServoAnonymousTable => 19,
+            Self::ServoAnonymousTableCell => 20,
+            Self::ServoAnonymousTableRow => 21,
+            Self::ServoTableGrid => 22,
+            Self::ServoTableWrapper => 23,
+            Self::UnknownWebkit(..) => Self::ServoTableWrapper.index() + 1,
+        }
     }
 
     /// An array of `None`, one per pseudo-element.
@@ -145,10 +178,15 @@ impl PseudoElement {
     /// Creates a pseudo-element from an eager index.
     #[inline]
     pub fn from_eager_index(i: usize) -> Self {
-        const _: () = assert!(EAGER_PSEUDO_COUNT <= (u8::MAX as usize));
-        assert!(i < EAGER_PSEUDO_COUNT);
-        let result: PseudoElement = unsafe { mem::transmute(i as u8) };
-        debug_assert!(result.is_eager());
+        const EAGER_PSEUDOS: [PseudoElement; EAGER_PSEUDO_COUNT] = [
+            PseudoElement::After,
+            PseudoElement::Before,
+            PseudoElement::Selection,
+            PseudoElement::FirstLetter,
+            PseudoElement::FirstLine,
+        ];
+        let result = EAGER_PSEUDOS[i].clone();
+        debug_assert_eq!(result.eager_index(), i);
         result
     }
 
@@ -161,7 +199,7 @@ impl PseudoElement {
     /// Whether this is an unknown ::-webkit- pseudo-element.
     #[inline]
     pub fn is_unknown_webkit_pseudo_element(&self) -> bool {
-        false
+        matches!(*self, PseudoElement::UnknownWebkit(..))
     }
 
     /// Whether this pseudo-element is the ::marker pseudo.
@@ -264,7 +302,8 @@ impl PseudoElement {
             | PseudoElement::MozMeterBar
             | PseudoElement::MozProgressBar
             | PseudoElement::ServoTextControlInnerContainer
-            | PseudoElement::ServoTextControlInnerEditor => PseudoElementCascadeType::Lazy,
+            | PseudoElement::ServoTextControlInnerEditor
+            | PseudoElement::UnknownWebkit(..) => PseudoElementCascadeType::Lazy,
             PseudoElement::ServoAnonymousBox
             | PseudoElement::ServoAnonymousTable
             | PseudoElement::ServoAnonymousTableCell
@@ -721,6 +760,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "details-content" => DetailsContent,
             "color-swatch" => ColorSwatch,
             "placeholder" => Placeholder,
+            "-webkit-input-placeholder" => Placeholder,
             "-servo-text-control-inner-container" => {
                 if !self.in_user_agent_stylesheet() {
                     return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
@@ -774,8 +814,15 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
                 }
                 ServoTableWrapper
             },
-            _ => return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
-
+            // https://drafts.csswg.org/selectors-4/#compat
+            // `@supports selector()` reports them as unsupported, like Gecko and Blink.
+            _ => {
+                const WEBKIT_PREFIX: &str = "-webkit-";
+                if self.for_supports_rule || !starts_with_ignore_ascii_case(name, WEBKIT_PREFIX) {
+                    return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
+                }
+                UnknownWebkit(string_as_ascii_lowercase(&name[WEBKIT_PREFIX.len()..]).into())
+            },
         };
 
         Ok(pseudo_element)
