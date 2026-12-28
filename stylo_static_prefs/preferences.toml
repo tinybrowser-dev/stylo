@@ -35,6 +35,7 @@
 "layout.css.filter-urls.enabled" = false
 "layout.css.first-line.enabled" = false
 "layout.css.fit-content-function.enabled" = true
+"layout.css.field-sizing.enabled" = false
 "layout.css.flexbox-balance.enabled" = false
 "layout.css.font-palette.enabled" = false
 "layout.css.font-size-adjust.enabled" = false
